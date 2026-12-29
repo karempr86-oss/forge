@@ -1,3 +1,28 @@
+/* توسيع عرض الموقع */
+.container, .wrap, .wrapper, main, .main, .content {
+  width: min(96%, 1400px) !important;
+  max-width: 1400px !important;
+  margin-inline: auto !important;
+}
+
+/* صورة التطبيق المميز تملا مكانها */
+.featured img, .hero img, .featured-app img, .banner img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  object-position: top center !important;
+  display: block;
+}
+
+/* كروت التطبيقات تتوزع على العرض كله */
+.apps-grid, .grid, .apps, .cards {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)) !important;
+  gap: 16px !important;
+}
+
+
+
 :root{--bg:#0f0f12;--surface:#17171c;--surface2:#1e1e24;--line:#2a2a33;--text:#eceaf2;--muted:#a5a3b0;--icon:#b9b7c2;--accent:#a996dc;--accent-btn:#6f5fa8;--accent-btn-h:#7d6cb8;--danger:#d98a8a;--ok:#93c4a4;--r:14px}
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth;color-scheme:dark}
