@@ -1,0 +1,267 @@
+import { app, SDK } from "./firebase.js";
+import { h, icon, safeUrl, appIcon, byOrder } from "./common.js";
+const A = await import(SDK + "firebase-auth.js");
+const F = await import(SDK + "firebase-firestore.js");
+
+const auth = A.getAuth(app), db = F.getFirestore(app);
+auth.languageCode = "ar";
+const $ = id => document.getElementById(id);
+const KEY = "forge-imgbb-key";
+const getKey = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
+let apps = [], featuredId = "", unsub = [], notice = "", dragging = false, loaded = false;
+
+function toast(m) { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3500); }
+const AR = {
+  "auth/invalid-credential": "الإيميل أو كلمة السر غلط", "auth/invalid-email": "الإيميل مكتوب غلط",
+  "auth/too-many-requests": "محاولات كتير، استنى شوية", "auth/unauthorized-domain": "الدومين ده مش مضاف في Authorized domains في Firebase",
+  "auth/operation-not-allowed": "طريقة الدخول دي مش مفعلة في Firebase", "auth/popup-closed-by-user": "قفلت نافذة جوجل قبل ما تكمل",
+  "auth/popup-blocked": "المتصفح منع نافذة جوجل، اسمح بالنوافذ المنبثقة", "auth/invalid-phone-number": "رقم الهاتف غلط، اكتبه بكود الدولة",
+  "auth/invalid-verification-code": "الكود غلط", "auth/billing-not-enabled": "رسائل SMS محتاجة خطة Blaze في Firebase",
+  "permission-denied": "Firestore رفض العملية. راجع قواعد الحماية وإن الإيميل فيها هو إيميلك"
+};
+const why = e => AR[e.code] || "حصلت مشكلة: " + (e.code || e.message);
+const run = async (fn, ok) => { try { await fn(); if (ok) toast(ok); return true; } catch (e) { console.error(e); toast(why(e)); return false; } };
+
+// ---------- الدخول ----------
+function isOwner(u) {
+  const email = (window.ADMIN_EMAIL || "").trim().toLowerCase();
+  if (u.email && u.email.toLowerCase() === email && u.emailVerified) return true;
+  return !!window.ADMIN_PHONE && u.phoneNumber === window.ADMIN_PHONE;
+}
+A.onAuthStateChanged(auth, async u => {
+  unsub.forEach(f => f()); unsub = [];
+  if (!u) return loginView();
+  if (isOwner(u)) return dashboard();
+  if (u.email && u.email.toLowerCase() === window.ADMIN_EMAIL.toLowerCase()) {
+    try { await A.sendEmailVerification(u); notice = "بعتنالك رسالة تأكيد على الإيميل. اضغط اللينك اللي فيها وبعدين ادخل تاني (بص في Spam)."; }
+    catch (e) { notice = "الإيميل لسه مش متأكد. " + why(e); }
+  } else notice = "مرفوض: الحساب ده ملوش صلاحية دخول لوحة التحكم.";
+  await A.signOut(auth);
+});
+
+const field = (label, input) => h("label", { class: "field" }, h("span", {}, label), input);
+const inp = (props = {}) => h("input", { class: "in", ...props });
+const button = (ic, label, props = {}) => h("button", { type: "button", class: "btn", ...props }, icon(ic), label);
+
+let verifier, confirmation;
+function loginView() {
+  dragging = false; loaded = false;
+  if ($("dlg").open) $("dlg").close();
+  $("nav").replaceChildren(h("a", { href: "index.html" }, icon("home"), h("span", { class: "lbl" }, "المتجر")));
+  const email = inp({ type: "email", autocomplete: "username", dir: "ltr", required: true });
+  const pass = inp({ type: "password", autocomplete: "current-password", dir: "ltr", required: true });
+  const phone = inp({ type: "tel", dir: "ltr", placeholder: "+201012345678" });
+  const code = inp({ inputmode: "numeric", autocomplete: "one-time-code", dir: "ltr" });
+  const msg = h("p", { class: "msg err", role: "alert" }, notice); notice = "";
+  const attempt = async fn => { msg.textContent = ""; try { await fn(); } catch (e) { console.error(e); msg.textContent = why(e); } };
+  const codeBox = h("div", { hidden: true }, field("الكود اللي وصلك", code),
+    button("check_circle", "تأكيد الكود", { onclick: () => attempt(() => confirmation.confirm(code.value.trim())) }));
+  $("view").replaceChildren(h("div", { class: "panel login" },
+    h("h2", {}, icon("lock"), "دخول صاحب المتجر"), msg,
+    button("account_circle", "الدخول بجوجل", { class: "btn primary big", onclick: () => attempt(() => A.signInWithPopup(auth, new A.GoogleAuthProvider())) }),
+    h("form", { onsubmit: e => { e.preventDefault(); attempt(() => A.signInWithEmailAndPassword(auth, email.value.trim(), pass.value)); } },
+      h("p", { class: "msg" }, "أو بالإيميل وكلمة السر"), field("الإيميل", email), field("كلمة السر", pass),
+      h("div", { class: "row" }, button("login", "دخول", { type: "submit" }),
+        button("mail", "نسيت كلمة السر", { onclick: () => attempt(async () => { await A.sendPasswordResetEmail(auth, email.value.trim()); toast("لو الإيميل مسجل هتوصلك رسالة"); }) }))),
+    h("p", { class: "msg" }, "أو برقم الهاتف"), field("رقم الهاتف بكود الدولة", phone),
+    button("sms", "ابعت الكود", { onclick: () => attempt(async () => {
+      verifier ||= new A.RecaptchaVerifier(auth, "recaptcha", { size: "invisible" });
+      try { confirmation = await A.signInWithPhoneNumber(auth, phone.value.replace(/\s/g, ""), verifier); }
+      catch (e) { verifier.clear(); verifier = null; $("recaptcha").replaceChildren(); throw e; }
+      codeBox.hidden = false; toast("اتبعت الكود");
+    }) }), codeBox));
+}
+
+// ---------- لوحة التحكم ----------
+function dashboard() {
+  $("nav").replaceChildren(
+    h("a", { href: "index.html" }, icon("home"), h("span", { class: "lbl" }, "المتجر")),
+    h("button", { onclick: () => $("list-panel").scrollIntoView() }, icon("apps"), h("span", { class: "lbl" }, "البرامج")),
+    h("button", { onclick: () => $("settings").scrollIntoView() }, icon("settings"), h("span", { class: "lbl" }, "الإعدادات")),
+    h("button", { onclick: () => A.signOut(auth) }, icon("logout"), "خروج"));
+  const key = inp({ type: "password", dir: "ltr", autocomplete: "off", placeholder: getKey() ? "المفتاح محفوظ على الجهاز ده" : "الصق المفتاح هنا" });
+  const saveKey = v => { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); key.value = ""; key.placeholder = v ? "المفتاح محفوظ على الجهاز ده" : "الصق المفتاح هنا"; toast(v ? "اتحفظ المفتاح" : "اتمسح المفتاح"); } catch { toast("المتصفح مانع الحفظ"); } };
+  $("view").replaceChildren(
+    h("section", { class: "panel", id: "list-panel" },
+      h("h2", {}, icon("apps"), "البرامج"),
+      button("add", "إضافة برنامج", { class: "btn primary", onclick: () => editor() }),
+      h("p", { class: "msg" }, "اسحب من علامة النقط عشان ترتب. النجمة = البرنامج المميز في البانر."),
+      h("div", { id: "list" }, h("p", { class: "empty" }, "جاري التحميل..."))),
+    h("section", { class: "panel", id: "settings" },
+      h("h2", {}, icon("settings"), "الإعدادات"), field("مفتاح ImgBB (بيتحفظ في المتصفح ده بس)", key),
+      h("div", { class: "row" }, button("key", "حفظ المفتاح", { onclick: () => key.value.trim() && saveKey(key.value.trim()) }),
+        button("delete", "مسح المفتاح", { onclick: () => saveKey("") }))));
+  unsub.push(F.onSnapshot(F.collection(db, "apps"), s => { apps = s.docs.map(d => ({ id: d.id, ...d.data() })).sort(byOrder); loaded = true; renderList(); }, e => toast(why(e))));
+  unsub.push(F.onSnapshot(F.doc(db, "settings", "store"), s => { featuredId = s.data()?.featuredId || ""; renderList(); }, e => toast(why(e))));
+}
+function renderList() {
+  const box = $("list"); if (!box || dragging || !loaded) return;
+  if (!apps.length) return box.replaceChildren(h("p", { class: "empty" }, "لسه مفيش برامج."),
+    button("add", "إضافة CleanForge (أول برنامج)", { class: "btn primary", onclick: seed }));
+  box.replaceChildren(...apps.map(a => {
+    const name = a.nameAr || a.nameEn;
+    const act = (ic, label, fn, cls = "") => h("button", { type: "button", class: "ib", title: label, "aria-label": label + " " + name, onclick: fn }, icon(ic, cls));
+    return h("div", { class: "item" + (a.hidden ? " off" : ""), "data-id": a.id },
+      h("button", { type: "button", class: "ib handle", "aria-label": "رتب " + name + " (أو بأسهم الكيبورد)", onpointerdown: startDrag, onkeydown: keyMove }, icon("drag_indicator")),
+      appIcon(a),
+      h("div", { class: "name" }, h("strong", {}, name), h("div", { class: "meta" }, a.status === "available" ? "متاح الآن" : "قيد التطوير", a.hidden ? " · مخفي" : "")),
+      h("div", { class: "acts" },
+        act("star", "اجعله المميز", () => { if (a.hidden) return toast("أظهر البرنامج الأول"); run(() => F.setDoc(F.doc(db, "settings", "store"), { featuredId: a.id }), "بقى هو المميز"); }, a.id === featuredId ? "fill active" : ""),
+        act(a.hidden ? "visibility_off" : "visibility", a.hidden ? "إظهار" : "إخفاء", () => run(() => F.updateDoc(F.doc(db, "apps", a.id), { hidden: !a.hidden }), a.hidden ? "ظهر في المتجر" : "اتخفى من المتجر")),
+        act("edit", "تعديل", () => editor(a)),
+        act("delete", "حذف", () => confirmDelete(a))));
+  }));
+}
+function confirmDelete(a) {
+  const d = $("ask");
+  d.replaceChildren(h("p", {}, "تأكيد حذف «" + (a.nameAr || a.nameEn) + "» نهائياً؟"), h("p", { class: "msg" }, "لو عايز تخفيه بس، استخدم علامة العين."),
+    h("div", { class: "row" }, button("delete", "احذف", { class: "btn danger", onclick: () => { d.close(); run(() => F.deleteDoc(F.doc(db, "apps", a.id)), "اتحذف"); } }),
+      button("close", "إلغاء", { onclick: () => d.close() })));
+  d.showModal();
+}
+async function saveOrder() {
+  const batch = F.writeBatch(db);
+  [...$("list").children].forEach((el, i) => batch.update(F.doc(db, "apps", el.dataset.id), { order: i }));
+  await run(() => batch.commit(), "اتحفظ الترتيب");
+}
+// سحب وإفلات بالماوس واللمس
+function startDrag(e) {
+  const row = e.currentTarget.closest(".item"), box = row.parentElement, handle = e.currentTarget;
+  e.preventDefault(); dragging = true; row.classList.add("drag");
+  const move = ev => {
+    if (ev.clientY < 90) scrollBy(0, -12); else if (ev.clientY > innerHeight - 70) scrollBy(0, 12);
+    const next = [...box.children].find(c => c !== row && ev.clientY < c.getBoundingClientRect().top + c.offsetHeight / 2);
+    if (next !== row.nextElementSibling) box.insertBefore(row, next || null);
+  };
+  // المستمعين على window لأن نقل العنصر بيفقده pointer capture
+  const end = async () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end);
+    row.classList.remove("drag"); await saveOrder(); dragging = false; renderList();
+  };
+  if (handle.hasPointerCapture?.(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+  addEventListener("pointermove", move); addEventListener("pointerup", end); addEventListener("pointercancel", end);
+}
+async function keyMove(e) {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  const row = e.currentTarget.closest(".item"), other = e.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling;
+  if (!other) return;
+  e.key === "ArrowUp" ? other.before(row) : other.after(row);
+  await saveOrder();
+}
+async function seed() {
+  await run(async () => {
+    await F.setDoc(F.doc(db, "apps", "cleanforge"), {
+      nameAr: "CleanForge", nameEn: "CleanForge",
+      shortAr: "برنامج مجاني لتنظيف ويندوز من الملفات المؤقتة وكاش المتصفحات",
+      shortEn: "Free tool that cleans temporary files and browser caches on Windows",
+      descAr: "برنامج مجاني لتنظيف ويندوز من الملفات المؤقتة وكاش المتصفحات، ويوريك أكبر الملفات اللي واكلة مساحة القرص",
+      descEn: "A free program that cleans temporary files and browser caches on Windows, and shows you the largest files taking up disk space.",
+      featuresAr: ["تنظيف الملفات المؤقتة", "تنظيف كاش المتصفحات", "عرض أكبر الملفات على القرص", "مجاني"],
+      featuresEn: ["Cleans temporary files", "Cleans browser caches", "Shows the largest files on disk", "Free"],
+      categoryAr: "أدوات النظام", categoryEn: "System tools",
+      icon: "", images: [], status: "available", version: "v1.0.0", size: "27.5 MB",
+      downloadUrl: "https://github.com/karempr86-oss/CleanForge-v1.0.0/releases/download/v1.0.0/CleanForge-Setup.exe",
+      hidden: false, order: 0
+    });
+    await F.setDoc(F.doc(db, "settings", "store"), { featuredId: "cleanforge" });
+  }, "اتضاف CleanForge");
+}
+
+// ---------- الصور ----------
+async function shrink(file, max) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/webp", 0.82);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function upload(dataUrl) {
+  const key = getKey();
+  if (!key) throw new Error("حط مفتاح ImgBB في الإعدادات الأول");
+  const body = new FormData(); body.append("image", dataUrl.split(",")[1]);
+  let res, json;
+  try { res = await fetch("https://api.imgbb.com/1/upload?key=" + encodeURIComponent(key), { method: "POST", body, signal: AbortSignal.timeout(60000) }); json = await res.json(); }
+  catch { throw new Error("مفيش اتصال بـ ImgBB، جرب تاني"); }
+  if (!res.ok || !json.success) throw new Error("ImgBB رفض الرفع: " + (json.error?.message || res.status));
+  return json.data.url;
+}
+
+// ---------- نموذج البرنامج ----------
+function editor(a = {}) {
+  const d = $("dlg"), f = {};
+  let iconUrl = a.icon || "", images = [...(a.images || [])], busy = 0;
+  const input = (k, label, props = {}, area) => {
+    const v = Array.isArray(a[k]) ? a[k].join("\n") : a[k] || "";
+    f[k] = h(area ? "textarea" : "input", { class: "in", ...props }); f[k].value = v;
+    return field(label, f[k]);
+  };
+  f.status = h("select", { class: "in" }, h("option", { value: "available" }, "متاح الآن"), h("option", { value: "dev" }, "قيد التطوير"));
+  f.status.value = a.status || "dev";
+  const msg = h("p", { class: "msg", role: "alert" }), thumbs = h("div", { class: "thumbs" }), iconBox = h("div", { class: "thumbs" });
+  const save = button("check_circle", "حفظ", { class: "btn primary", type: "submit" });
+  const say = (m, err) => { msg.textContent = m; msg.className = "msg" + (err ? " err" : ""); };
+  const small = (ic, label, fn) => h("button", { type: "button", class: "ib", "aria-label": label, onclick: fn }, icon(ic, ic === "arrow_back" ? "flip" : ""));
+  const draw = () => {
+    iconBox.replaceChildren(...(iconUrl ? [h("div", { class: "thumb" }, h("img", { src: iconUrl, alt: "معاينة الأيقونة", onerror: () => say("اللينك ده مش بيفتح كصورة", true) }),
+      h("div", { class: "row" }, small("delete", "شيل الأيقونة", () => { iconUrl = ""; draw(); })))] : []));
+    thumbs.replaceChildren(...images.map((u, i) => h("div", { class: "thumb" }, h("img", { src: u, alt: "معاينة", onerror: () => say("في صورة اللينك بتاعها مش بيفتح", true) }),
+      h("div", { class: "row" },
+        i > 0 && small("arrow_back", "قدّم الصورة", () => { [images[i - 1], images[i]] = [images[i], images[i - 1]]; draw(); }),
+        small("delete", "شيل الصورة", () => { images.splice(i, 1); draw(); })))));
+  };
+  const picker = (max, multiple, done, previewBox) => h("input", { type: "file", class: "in", accept: "image/*", multiple, onchange: async e => {
+    const files = [...e.target.files]; e.target.value = "";
+    for (const file of files) {
+      busy++; save.disabled = true; let temp;
+      try {
+        const data = await shrink(file, max);
+        temp = h("div", { class: "thumb" }, h("img", { src: data, alt: "جاري الرفع" }), h("small", {}, "جاري الرفع...")); previewBox.append(temp);
+        say("جاري رفع " + file.name);
+        done(await upload(data)); say("اترفعت الصورة. متنساش تدوس حفظ."); draw();
+      } catch (err) { temp?.remove(); say("فشل رفع " + file.name + ": " + (err.name === "EncodingError" ? "الملف مش صورة مدعومة" : err.message), true); }
+      finally { busy--; save.disabled = busy > 0; }
+    }
+  } });
+  const paste = (label, add) => {
+    const i = inp({ type: "url", dir: "ltr", placeholder: "https://..." });
+    return field(label, h("div", { class: "row" }, i, button("link", "استخدم اللينك", { onclick: () => {
+      if (!safeUrl(i.value.trim())) return say("اللينك لازم يبدأ بـ https://", true);
+      add(i.value.trim()); i.value = ""; say(""); draw();
+    } })));
+  };
+  const lines = el => el.value.split("\n").map(s => s.trim()).filter(Boolean);
+  const form = h("form", { novalidate: true, onsubmit: async e => {
+    e.preventDefault(); if (busy) return;
+    const v = k => f[k].value.trim();
+    if (!v("nameAr") || !v("nameEn") || !v("shortAr")) return say("الاسم بالعربي والإنجليزي والوصف القصير مطلوبين", true);
+    const link = v("downloadUrl");
+    if (link && !(safeUrl(link) && link.startsWith("https://github.com/"))) return say("لينك التحميل لازم يكون من https://github.com/", true);
+    if (v("status") === "available" && !link) return say("البرنامج المتاح لازم له لينك تحميل", true);
+    const data = {};
+    for (const k of ["nameAr","nameEn","shortAr","shortEn","descAr","descEn","categoryAr","categoryEn","status","size","version","downloadUrl"]) data[k] = v(k);
+    Object.assign(data, { featuresAr: lines(f.featuresAr), featuresEn: lines(f.featuresEn), icon: iconUrl, images });
+    save.disabled = true;
+    const ok = await run(() => a.id ? F.updateDoc(F.doc(db, "apps", a.id), data)
+      : F.addDoc(F.collection(db, "apps"), { ...data, hidden: false, order: apps.length ? Math.max(...apps.map(x => x.order ?? 0)) + 1 : 0 }), "اتحفظ");
+    save.disabled = false;
+    if (ok) d.close(); else say("متحفظش، حاول تاني", true);
+  } },
+    h("h2", {}, a.id ? "تعديل برنامج" : "إضافة برنامج"),
+    h("div", { class: "two" },
+      input("nameAr", "الاسم بالعربي"), input("nameEn", "الاسم بالإنجليزي", { dir: "ltr" }),
+      input("shortAr", "الوصف القصير بالعربي"), input("shortEn", "الوصف القصير بالإنجليزي", { dir: "ltr" }),
+      input("descAr", "الوصف الكامل بالعربي", {}, true), input("descEn", "الوصف الكامل بالإنجليزي", { dir: "ltr" }, true),
+      input("featuresAr", "المميزات بالعربي (كل ميزة في سطر)", {}, true), input("featuresEn", "المميزات بالإنجليزي", { dir: "ltr" }, true),
+      input("categoryAr", "التصنيف بالعربي"), input("categoryEn", "التصنيف بالإنجليزي", { dir: "ltr" }),
+      field("الحالة", f.status), input("size", "الحجم", { dir: "ltr", placeholder: "27.5 MB" }),
+      input("version", "رقم الإصدار", { dir: "ltr", placeholder: "v1.0.0" }), input("downloadUrl", "لينك التحميل من GitHub", { dir: "ltr", type: "url" })),
+    field("الأيقونة (ارفع صورة)", picker(256, false, u => iconUrl = u, iconBox)), paste("أو لينك أيقونة جاهز", u => iconUrl = u), iconBox,
+    field("صور البرنامج (ممكن أكتر من صورة)", picker(1280, true, u => images.push(u), thumbs)), paste("أو لينك صورة جاهز", u => images.push(u)), thumbs,
+    msg, h("div", { class: "savebar" }, save, button("close", "إلغاء", { onclick: () => d.close() })));
+  d.replaceChildren(form); draw(); d.showModal(); d.scrollTop = 0;
+}
